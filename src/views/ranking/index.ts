@@ -16,7 +16,9 @@
 //  Resultados sem posição válida não entram no cálculo da posição média
 //
 // Cor:
-//   A cor é utilizada apenas como destaque visual, não representa nenhuma equipe ou piloto específico.
+//   A cor identifica a equipe, com a mesma paleta das abas Linha do tempo e
+//   Temporada. Na visão de pilotos, usa a equipe pela qual o piloto mais correu
+//   no período; equipes fora da paleta ficam no cinza de "outras equipes".
 //
 // Gráfico:
 //   Barras horizontais comparando os 10 pilotos ou construtores mais bem
@@ -29,8 +31,8 @@
 //   - alternador Pilotos/Construtores
 //   - alternador de métricas
 //   - período: acompanha o estado compartilhado pelo gráfico de Timeline
-//       (Se uma temporada específica estiver selecionada (ano != null), considera
-//        apenas aquela temporada. Caso contrário, utiliza o intervalo selecionado.)
+//       (usa sempre o intervalo do brush. O ano clicado numa barra é a
+//        "temporada escolhida" da aba Temporada e não reduz o ranking.)
 //   - hover: traz um tooltip com informações detalhadas sobre o participante, 
 //     incluindo número de corridas, vitórias, pódios, taxa de vitórias, taxa de pódios e posição média
 //   - hover: destaca a barra sobre a qual o mouse está posicionado, esmaecendo as demais
@@ -41,6 +43,7 @@
 import * as d3 from "d3";
 import { dataReady } from "../../data/load.ts";
 import { queryRows } from "../../utils/duckdb.ts";
+import { COR_OUTRAS, corDaEquipe, equipeCanonica } from "../../utils/teamColors.ts";
 import { getState, onStateChange } from "../../state.ts";
 
 type RankingEntity = "drivers" | "constructors";
@@ -50,6 +53,7 @@ type RankingMetric = "winRate" | "podiumRate" | "avgPosition";
 interface RankingRow {
   id: number;
   name: string;
+  equipe?: string | null;
   races: number;
   wins: number;
   podiums: number;
@@ -59,7 +63,6 @@ interface RankingRow {
 }
 
 const TOP_N = 10;
-const COR_RANKING = "#e10600";
 
 async function getRankingData(
   entity: RankingEntity,
@@ -72,9 +75,22 @@ async function getRankingData(
   const sql =
     entity === "drivers"
       ? `
+        WITH driver_main AS (
+          -- equipe principal do piloto no período: a que ele mais defendeu
+          SELECT driverId, arg_max(constructorId, n) AS constructorId
+          FROM (
+            SELECT r.driverId, r.constructorId, COUNT(*) AS n
+            FROM results r
+            JOIN races ra ON ra.raceId = r.raceId
+            WHERE ra.year BETWEEN ${startYear} AND ${endYear}
+            GROUP BY r.driverId, r.constructorId
+          )
+          GROUP BY driverId
+        )
         SELECT
           d.driverId AS id,
           CONCAT(d.forename, ' ', d.surname) AS name,
+          c.name AS equipe,
           COUNT(*) AS races,
           CAST(
             SUM(CASE WHEN r.positionOrder = 1 THEN 1 ELSE 0 END)
@@ -92,8 +108,10 @@ async function getRankingData(
         FROM results r
         JOIN races ra ON ra.raceId = r.raceId
         JOIN drivers d ON d.driverId = r.driverId
+        LEFT JOIN driver_main dm ON dm.driverId = d.driverId
+        LEFT JOIN constructors c ON c.constructorId = dm.constructorId
         WHERE ra.year BETWEEN ${startYear} AND ${endYear}
-        GROUP BY d.driverId, d.forename, d.surname
+        GROUP BY d.driverId, d.forename, d.surname, c.name
         ORDER BY winRate DESC
       `
       : `
@@ -161,8 +179,9 @@ export async function renderRanking(target: HTMLElement): Promise<void> {
         das temporadas. A posição média considera apenas resultados com posições válidas.
       </li>
       <li>
-        A seleção de uma temporada na Timeline prevalece sobre o intervalo de anos. Sem uma temporada específica 
-        selecionada, o ranking considera todo o período escolhido.
+        O período vem do brush da Timeline. Clicar numa barra escolhe uma temporada
+        para a aba Temporada, mas não reduz o ranking: ele sempre considera o
+        intervalo de anos selecionado.
       </li>
     </ul>
   `;
@@ -280,12 +299,10 @@ export async function renderRanking(target: HTMLElement): Promise<void> {
     // Recupera o período compartilhado com as outras abas
     const state = getState();
 
-    // Se houver uma temporada específica selecionada na Timeline,
-    // ela tem prioridade sobre o intervalo do brush
-    const [startYear, endYear] =
-      state.ano !== null
-        ? [state.ano, state.ano]
-        : state.periodo;
+    // O Ranking usa SEMPRE o intervalo do brush da Linha do tempo.
+    // `state.ano` é a temporada clicada numa barra e pertence à aba Temporada;
+    // usá-la aqui encolheria o ranking para um único ano e ignoraria o brush.
+    const [startYear, endYear] = state.periodo;
 
     periodLabel.textContent =
       startYear === endYear
@@ -339,7 +356,7 @@ export async function renderRanking(target: HTMLElement): Promise<void> {
   }
 
   // Registra o listener para acompanhar alterações na Timeline
-  // Quando o período ou a temporada mudar, o gráfico será atualizado
+  // Quando o período do brush mudar, o gráfico será atualizado
   onStateChange(() => {
     draw();
   });
@@ -419,6 +436,11 @@ function drawChart(
   entity: RankingEntity,
 ): void {
   target.innerHTML = "";
+
+  // Equipe que define a cor da barra: o próprio construtor ou a equipe
+  // principal do piloto no período.
+  const equipeDa = (row: RankingRow): string | null =>
+    entity === "constructors" ? row.name : row.equipe ?? null;
 
   const margin = {
     top: 20,
@@ -522,10 +544,10 @@ function drawChart(
     .attr("width", (row) => x(getMetricValue(row, metric)!))
     .attr("height", y.bandwidth())
     .attr("rx", 3)
-    .attr("fill", COR_RANKING)
+    .attr("fill", (row) => corDaEquipe(equipeDa(row)))
 
     // HOVER: destaca a barra sobre a qual o mouse está posicionado
-    .on("mouseover", function (event, row) {
+    .on("mouseover", function (_event, row) {
       // Esmaecer todas as barras
       chart
         .selectAll<SVGRectElement, RankingRow>(".ranking-bar")
@@ -540,10 +562,18 @@ function drawChart(
         .style("opacity", 1);
 
       // Preparar o conteúdo do tooltip com as informações do participante
+      const equipe = equipeDa(row);
+      const linhaEquipe = entity === "drivers"
+        ? `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+             <span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${corDaEquipe(equipe)};"></span>
+             ${equipe ?? "Outras equipes"}
+           </div>`
+        : "";
       tooltip
         .style("visibility", "visible")
         .html(`
           <strong>${row.name}</strong>
+          ${linhaEquipe}
           <hr style="border: 0; border-top: 1px solid #666; margin: 6px 0;">
           <div>Corridas: ${row.races}</div>
           <div>Vitórias: ${row.wins}</div>
@@ -604,4 +634,43 @@ function drawChart(
     .text((row) =>
       formatValue(getMetricValue(row, metric)!, metric),
     );
+
+  // Legenda de equipes (só na visão de pilotos: nos construtores o nome
+  // da equipe já está no eixo). Mostra o nome que aparece no período, mas
+  // usa a cor canônica compartilhada com as outras abas.
+  if (entity === "drivers") {
+    const vistas = new Map<string, string>();
+    let temOutras = false;
+    for (const row of data) {
+      const equipe = equipeDa(row);
+      const canonica = equipeCanonica(equipe);
+      if (canonica) {
+        const rotulo = equipe ?? canonica;
+        if (!vistas.has(rotulo)) vistas.set(rotulo, corDaEquipe(canonica));
+      } else {
+        temOutras = true;
+      }
+    }
+
+    const legenda = document.createElement("div");
+    legenda.className = "note";
+    legenda.style.display = "flex";
+    legenda.style.flexWrap = "wrap";
+    legenda.style.gap = "6px 14px";
+    legenda.style.marginTop = "12px";
+    legenda.style.fontSize = "0.85rem";
+
+    const itens = [...vistas.entries()].map(([nome, cor]) => ({ nome, cor }));
+    if (temOutras) itens.push({ nome: "Outras equipes", cor: COR_OUTRAS });
+
+    for (const item of itens) {
+      const span = document.createElement("span");
+      span.style.display = "inline-flex";
+      span.style.alignItems = "center";
+      span.style.gap = "6px";
+      span.innerHTML = `<span style="display:inline-block;width:12px;height:12px;border-radius:2px;background:${item.cor};"></span>${item.nome}`;
+      legenda.appendChild(span);
+    }
+    target.appendChild(legenda);
+  }
 }

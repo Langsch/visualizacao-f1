@@ -4,7 +4,7 @@
 // entao o periodo escolhido na linha do tempo ja filtra o ranking.
 //
 //   periodo: intervalo de anos selecionado no brush da linha do tempo
-//   ano:     temporada clicada (null = nenhuma)
+//   ano:     temporada clicada numa barra (null = nenhuma); usada pela aba Temporada
 
 export interface State {
   periodo: [number, number];

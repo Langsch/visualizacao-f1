@@ -105,7 +105,9 @@ src/
 │   ├── Tabs.ts         # troca de abas (limpa o container a cada troca)
 │   └── Guide.ts        # cartão de instruções (some quando a view for implementada)
 ├── data/load.ts        # cada CSV vira uma tabela no DuckDB (races.csv -> races)
-├── utils/duckdb.ts     # queryRows, execute, loadCsv
+├── utils/
+│   ├── duckdb.ts       # queryRows, execute, loadCsv
+│   └── teamColors.ts   # paleta fixa de cores por equipe (compartilhada pelas 3 abas)
 ├── views/
 │   ├── timeline/       # aba 01
 │   ├── ranking/        # aba 02
@@ -160,8 +162,9 @@ O `state.ts` guarda o **período** (`[de, ate]`) e o **ano** selecionados.
 - Para ler: `getState().periodo` / `getState().ano`.
 - Para reagir na mesma aba: `onStateChange(() => ...)`.
 
-O estado continua quando se troca de aba: o período escolhido na linha do tempo
-já chega filtrado no ranking, e o ano clicado já abre na aba Temporada.
+O estado continua quando se troca de aba: o intervalo escolhido no brush da linha
+do tempo já chega filtrado no ranking, e o ano clicado numa barra já abre na aba
+Temporada. O ranking ignora o ano clicado e usa sempre o intervalo do brush.
 
 ## DuckDB
 
