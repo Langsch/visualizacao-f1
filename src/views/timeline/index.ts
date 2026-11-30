@@ -17,9 +17,10 @@
 //   Sequencias de 3+ anos com o mesmo lider ganham um rotulo de "era".
 //
 // Cor:
-//   Paleta FIXA por equipe (a mesma equipe tem a mesma cor em todos os anos),
-//   so para as que mais lideraram; as demais ficam cinza. Diferente da aba 03,
-//   que colore pela ordem do campeonato de cada ano.
+//   Paleta FIXA por equipe. Nesta aba so as 8 equipes originais (ate Benetton)
+//   tem cor propria; as demais dividem o cinza de "outras equipes" para nao
+//   poluir a leitura das eras. As abas 02 e 03 usam a paleta ampliada,
+//   mantendo a mesma cor para essas 8 equipes.
 //
 // Interacao:
 //   - brush na faixa de anos: escreve setState({ periodo: [de, ate] }) (o Ranking le)
@@ -35,26 +36,16 @@
 import * as d3 from "d3";
 import { dataReady } from "../../data/load.ts";
 import { queryRows } from "../../utils/duckdb.ts";
+import {
+  COR_OUTRAS,
+  EQUIPES_TIMELINE,
+  corDaEquipeTimeline,
+  equipeCanonicaTimeline,
+} from "../../utils/teamColors.ts";
 import { getState, setState } from "../../state.ts";
 
 // Uma "era" no grafico = pelo menos isso de anos seguidos com o mesmo lider.
 const MIN_ANOS_ERA = 3;
-
-// Paleta fixa das equipes que mais lideraram temporadas em vitorias (por nome do dataset).
-const CORES_EQUIPES: Record<string, string> = {
-  Ferrari: "#d62728",
-  McLaren: "#ff7f0e",
-  Mercedes: "#12a4a0",
-  Williams: "#1f4e9c",
-  "Red Bull": "#8c6bb1",
-  "Team Lotus": "#2ca02c",
-  "Alfa Romeo": "#8c564b",
-  Benetton: "#e377c2",
-};
-// Cor das demais equipes.
-const COR_OUTRAS = "#b8bbc0";
-
-const corDaEquipe = (equipe: string): string => CORES_EQUIPES[equipe] ?? COR_OUTRAS;
 
 // Uma linha da query: lider (rank 1) ou vice (rank 2) de um ano.
 interface LiderRow {
@@ -239,7 +230,8 @@ function cabecalho(anos: Ano[]): string {
     <ul class="note" style="margin: -12px 0 0; padding-left: 18px;">
       <li>Cada barra é uma temporada. A altura é a % das corridas do ano vencidas pelo líder:
           barra alta é domínio, barra baixa é disputa. A cor é a equipe
-          (na faixa de pilotos, a equipe pela qual ele mais correu no ano).</li>
+          (na faixa de pilotos, a equipe pela qual ele mais correu no ano).
+          Nesta aba, só as 8 equipes que mais lideraram têm cor própria; as demais ficam em cinza.</li>
       <li>Sem pontos entre anos: o sistema mudou várias vezes. Empate em vitórias
           é desempatado por pódios e, depois, pelos pontos do próprio ano. A Indy 500 (1950–60) conta como corrida.</li>
       ${incompleto
@@ -291,6 +283,8 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
   const anoMax = listaAnos[listaAnos.length - 1];
 
   // Estado local de destaque (nao vai para o state.ts).
+  // null = nada em destaque; "__outras__" = destacar o cinza de "outras equipes".
+  const OUTRAS_ID = "__outras__";
   let equipeEmDestaque: string | null = null;
 
   // --- faixas de barras ---
@@ -336,7 +330,7 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
       .attr("width", x.bandwidth())
       .attr("y", (a) => y(pct(a[faixa].lider)))
       .attr("height", (a) => alturaBarras - y(pct(a[faixa].lider)))
-      .attr("fill", (a) => corDaEquipe(a[faixa].lider.equipe))
+      .attr("fill", (a) => corDaEquipeTimeline(a[faixa].lider.equipe))
       .attr("stroke-dasharray", (a) => (a.calendario > a.corridas ? "2 2" : null));
 
     // Rotulos de era: colchete na cor da equipe + "Nome · N anos".
@@ -350,7 +344,7 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
       ge.append("path")
         .attr("d", `M${x0},-1 V-4 H${x1} V-1`)
         .attr("fill", "none")
-        .attr("stroke", corDaEquipe(era.equipe))
+        .attr("stroke", corDaEquipeTimeline(era.equipe))
         .attr("stroke-width", 2);
       const texto = ge
         .append("text")
@@ -399,7 +393,7 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
     const equipe = rotulo === "Piloto" ? ` <span style="color:var(--muted)">(${l.equipe})</span>` : "";
     return `
       <div style="margin-top:4px;">
-        <span style="display:inline-block;width:14px;height:3px;border-radius:2px;background:${corDaEquipe(l.equipe)};vertical-align:middle;margin-right:6px;"></span>
+        <span style="display:inline-block;width:14px;height:3px;border-radius:2px;background:${corDaEquipeTimeline(l.equipe)};vertical-align:middle;margin-right:6px;"></span>
         ${rotulo}: <strong>${l.nome}</strong>${equipe} · ${l.vitorias}/${l.corridas} (${fmtPct(pct(l))})
         ${vice
           ? `<div style="color:var(--muted);padding-left:20px;">
@@ -538,11 +532,16 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
   legendaEl.style.gap = "6px 14px";
   legendaEl.style.marginTop = "16px";
   legendaEl.style.fontSize = "0.85rem";
-  const presentes = new Set(anos.flatMap((a) => [a.equipe.lider.equipe, a.piloto.lider.equipe]));
-  const itensLegenda = Object.keys(CORES_EQUIPES)
-    .filter((e) => presentes.has(e))
-    .map((e) => ({ id: e as string | null, label: e, cor: CORES_EQUIPES[e] }));
-  itensLegenda.push({ id: null, label: "Outras equipes", cor: COR_OUTRAS });
+  const presentes = new Set(
+    anos
+      .flatMap((a) => [a.equipe.lider.equipe, a.piloto.lider.equipe])
+      .map(equipeCanonicaTimeline)
+      .filter((e): e is string => e !== null),
+  );
+  const itensLegenda = EQUIPES_TIMELINE
+    .filter((e) => presentes.has(e.nome))
+    .map((e) => ({ id: e.nome as string | null, label: e.nome, cor: e.cor }));
+  itensLegenda.push({ id: OUTRAS_ID, label: "Outras equipes", cor: COR_OUTRAS });
   for (const item of itensLegenda) {
     const span = document.createElement("span");
     span.style.display = "inline-flex";
@@ -597,7 +596,10 @@ function desenharGrafico(area: HTMLElement, legendaEl: HTMLElement, statusEl: HT
       barras[faixa]
         .attr("fill-opacity", (a) => {
           const noPeriodo = a.year >= de && a.year <= ate;
-          const destacada = equipeEmDestaque === null || a[faixa].lider.equipe === equipeEmDestaque;
+          const canonica = equipeCanonicaTimeline(a[faixa].lider.equipe);
+          const destacada =
+            equipeEmDestaque === null ||
+            (equipeEmDestaque === OUTRAS_ID ? canonica === null : canonica === equipeEmDestaque);
           return noPeriodo && destacada ? 1 : 0.18;
         })
         .attr("stroke", (a) =>

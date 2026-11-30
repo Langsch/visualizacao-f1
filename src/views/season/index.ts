@@ -5,7 +5,9 @@
 //   driver_standings / constructor_standings guardam a classificacao APOS cada corrida
 //
 // Cor:
-//   A cor identifica a EQUIPE (construtor): pilotos da mesma construtora dividem a mesma cor.
+//   A cor identifica a EQUIPE (construtor): pilotos da mesma construtora dividem
+//   a mesma cor. A paleta e a mesma das outras abas (utils/teamColors.ts);
+//   equipes fora dela ficam no cinza de "outras equipes".
 //
 // Interacao:
 //   - select de ano: escreve setState({ ano }) - e o mesmo ano clicado na linha do tempo, que chega aqui ja escolhido
@@ -23,6 +25,7 @@
 import * as d3 from "d3";
 import { dataReady } from "../../data/load.ts";
 import { queryRows } from "../../utils/duckdb.ts";
+import { corDaEquipe } from "../../utils/teamColors.ts";
 import { getState, onStateChange, setState } from "../../state.ts";
 
 // No modo "top", quantas linhas aparecem de uma vez.
@@ -74,53 +77,22 @@ function sqlStandings(ano: number, modo: Modo): string {
   `;
 }
 
-// Paleta de cores das equipes (11 cores - o maximo de construtores numa temporada)
-const PALETA_CONSTRUTORES = [
-  "#a6cee3", "#1f78b4", "#b2df8a", "#33a02c", "#fb9a99", "#e31a1c",
-  "#fdbf6f", "#ff7f00", "#cab2d6", "#6a3d9a", "#ffff99",
-];
-// Cor de reserva para quem nao tiver equipe mapeada.
-const COR_INDEFINIDO = "#8a8a8a";
-
-// Ordem das equipes no campeonato do ano: a primeira do ranking fica com a primeira cor da paleta
-async function ordemConstrutores(ano: number): Promise<number[]> {
-  if (ano >= ANO_MIN_CONSTRUTORES) {
-    const rows = await queryRows<{ id: number }>(`
-      SELECT cs.constructorId AS id
-      FROM constructor_standings cs
-      JOIN races r ON r.raceId = cs.raceId
-      WHERE r.year = ${ano} AND cs.position IS NOT NULL
-      ORDER BY r.round DESC, cs.position ASC
-    `);
-    const ordem: number[] = [];
-    for (const r of rows) if (!ordem.includes(r.id)) ordem.push(r.id);
-    return ordem;
-  }
-  const rows = await queryRows<{ id: number }>(`
-    SELECT constructorId AS id, SUM(points) AS pts
+// Equipe principal de cada piloto no ano (nome do construtor, usado na cor).
+async function construtorPorPiloto(ano: number): Promise<Map<number, string>> {
+  const rows = await queryRows<{ driverId: number; constructorId: number; nome: string; n: number }>(`
+    SELECT rs.driverId, rs.constructorId, c.name AS nome, COUNT(*) AS n
     FROM results rs
     JOIN races r ON r.raceId = rs.raceId
+    JOIN constructors c ON c.constructorId = rs.constructorId
     WHERE r.year = ${ano}
-    GROUP BY constructorId ORDER BY pts DESC
+    GROUP BY rs.driverId, rs.constructorId, c.name
   `);
-  return rows.map((r) => r.id);
-}
-
-// Equipe principal de cada piloto no ano
-async function construtorPorPiloto(ano: number): Promise<Map<number, number>> {
-  const rows = await queryRows<{ driverId: number; constructorId: number; n: number }>(`
-    SELECT driverId, constructorId, COUNT(*) AS n
-    FROM results rs
-    JOIN races r ON r.raceId = rs.raceId
-    WHERE r.year = ${ano}
-    GROUP BY driverId, constructorId
-  `);
-  const melhor = new Map<number, { id: number; n: number }>();
+  const melhor = new Map<number, { nome: string; n: number }>();
   for (const r of rows) {
     const atual = melhor.get(r.driverId);
-    if (atual === undefined || r.n > atual.n) melhor.set(r.driverId, { id: r.constructorId, n: r.n });
+    if (atual === undefined || r.n > atual.n) melhor.set(r.driverId, { nome: r.nome, n: r.n });
   }
-  return new Map([...melhor.entries()].map(([d, v]) => [d, v.id]));
+  return new Map([...melhor.entries()].map(([d, v]) => [d, v.nome]));
 }
 
 export function renderSeason(target: HTMLElement): void {
@@ -144,20 +116,13 @@ async function draw(target: HTMLElement): Promise<void> {
   if (modo === "construtores" && ano < ANO_MIN_CONSTRUTORES) modo = "pilotos";
 
   // --- dados ---
-  const [anos, corridas, linhas, ordemEquipes, equipePorPiloto] = await Promise.all([
+  const [anos, corridas, linhas, equipePorPiloto] = await Promise.all([
     anosDisponiveis(),
     queryRows<RaceRow>(`SELECT round, name FROM races WHERE year = ${ano} ORDER BY round`),
     queryRows<StandingRow & { id: number; name: string }>(sqlStandings(ano, modo)),
-    ordemConstrutores(ano),
-    modo === "pilotos" ? construtorPorPiloto(ano) : Promise.resolve(new Map<number, number>()),
+    modo === "pilotos" ? construtorPorPiloto(ano) : Promise.resolve(new Map<number, string>()),
   ]);
   if (myId !== drawId) return;
-
-  // Cor de cada equipe: paleta na ordem do campeonato de construtores.id -> cor;
-  const corPorEquipe = new Map<number, string>();
-  ordemEquipes.forEach((id, i) => {
-    corPorEquipe.set(id, PALETA_CONSTRUTORES[i % PALETA_CONSTRUTORES.length]);
-  });
 
   // --- DOM ---
   target.innerHTML = "";
@@ -195,9 +160,7 @@ async function draw(target: HTMLElement): Promise<void> {
 
   // Pontos finais de cada um = ultima linha da serie (crescente)
   const corDe = (id: number): string =>
-    modo === "pilotos"
-      ? corPorEquipe.get(equipePorPiloto.get(id) ?? -1) ?? COR_INDEFINIDO
-      : corPorEquipe.get(id) ?? COR_INDEFINIDO;
+    corDaEquipe(modo === "pilotos" ? equipePorPiloto.get(id) : series.get(id)?.name);
   const todos: Visivel[] = [...series.entries()]
     .map(([id, v]) => ({
       id,
@@ -226,7 +189,7 @@ function cabecalho(ano: number, temporadaEmAndamento: boolean): string {
       <li>Pontos oficiais do dataset, acumulados a cada corrida
           (sprints de 2021+ já embutidos). O sistema de pontos varia entre
           anos - por isso a comparação só vale dentro desta temporada.
-          Pilotos da mesma equipe dividem a mesma cor.</li>
+          A cor identifica a equipe, com a mesma paleta das outras abas.</li>
       ${temporadaEmAndamento
         ? "<li>Temporada em andamento no dataset: há corridas do calendário sem resultado.</li>"
         : ""}
